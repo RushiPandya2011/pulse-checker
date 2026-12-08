@@ -5,8 +5,8 @@ END = None    # first test: short piece. Change to None for the full recording
 WINDOW = 54   # 150 ms at 360 samples per second
 
 # 1. Load the signal and the cardiologist marks
-record = wfdb.rdrecord('119', pn_dir='mitdb', sampto=END)
-ann = wfdb.rdann('119', 'atr', pn_dir='mitdb', sampto=END)
+record = wfdb.rdrecord('100', pn_dir='mitdb', sampto=END)
+ann = wfdb.rdann('100', 'atr', pn_dir='mitdb', sampto=END)
 
 # 2. Find your beats
 import numpy as np
@@ -53,17 +53,17 @@ print("Missed at:", [int(d) for d in doctor if min(abs(peaks - d)) > WINDOW])
 print("False alarm at:", [int(p) for p in peaks if p not in used])
 
 import matplotlib.pyplot as plt
+if false_alarms != 0:
+    bad = [p for p in peaks if p not in used][0]
+    start, stop = max(bad - 720, 0), min(bad + 720, len(signal))
 
-bad = [p for p in peaks if p not in used][0]
-start, stop = max(bad - 720, 0), min(bad + 720, len(signal))
-
-plt.plot(range(start, stop), signal[start:stop])
-for p in peaks:
-    if start <= p < stop:
-        plt.plot(p, signal[p], 'ro')       # red dot = yours
-for d in doctor:
-    if start <= d < stop:
-        plt.axvline(d, color='green', linestyle='--')  # green line = doctors
-plt.axhline(0.25, color='gray')            # line above
-plt.axhline(-1.5, color='gray')            # line below
-plt.show()
+    plt.plot(range(start, stop), signal[start:stop])
+    for p in peaks:
+        if start <= p < stop:
+            plt.plot(p, signal[p], 'ro')       # red dot = yours
+    for d in doctor:
+        if start <= d < stop:
+            plt.axvline(d, color='green', linestyle='--')  # green line = doctors
+    plt.axhline(0.25, color='gray')            # line above
+    plt.axhline(-1.5, color='gray')            # line below
+    plt.show()
