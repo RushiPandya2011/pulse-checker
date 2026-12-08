@@ -1,10 +1,10 @@
-# HeartCheck (repo: pulsechecker)
+# HeartCheck (repo: pulse-checker)
 
 An open-source heart rhythm checker that finds heartbeats in an ECG recording, measures the gaps between them, and flags the ones that look irregular. Built with Python on the MIT-BIH Arrhythmia Database, and checked against the cardiologists' own beat annotations.
 
 > **Not a medical device.** HeartCheck is a learning and research project. It does not diagnose anything, and it must never be used to make health decisions. If you are worried about your heart, talk to a doctor.
 
-**Status:** In progress. Phase 1 (setup) is done. See [Roadmap](#roadmap) and [Results](#results).
+**Status:** In progress. Phase 1 (setup) is done. Beat detection has been scored on the full recordings of records 100 and 119. See [Roadmap](#roadmap) and [Results](#results).
 **Author:** Rushi
 **Started:** December 5, 2026
 
@@ -48,27 +48,28 @@ Intended uses are **education and a quick irregularity scan on research-grade re
 
 Current (working):
 
-- Loads an ECG record from the MIT-BIH Arrhythmia Database (record 100).
+- Loads ECG records from the MIT-BIH Arrhythmia Database.
 - Plots the signal.
-- Finds heartbeats (R-peaks) with `scipy.signal.find_peaks`.
+- Finds heartbeats (R-peaks and large downward spikes) with `scipy.signal.find_peaks`.
+- Scores the beats it finds against the cardiologist annotations (matches, misses, false alarms) over the full recording.
 - Estimates heart rate by hand: number of spikes divided by seconds, times 60 (about 79 bpm on the first 8 seconds of record 100).
-- First rule-based detector: flags beat gaps more than 5% away from the median gap. On the first 8 seconds of record 100 it flagged exactly the premature beat (gaps 7 and 8).
+- First rule-based detector: flags beat gaps more than 5% away from the median gap. On the first 8 seconds of record 100 it flagged exactly the premature beat (gaps 7 and 8). So far this uses the cardiologists' beat positions (`heartcheck_gaps.py`).
 
 Planned:
 
-- Compare my beats against the cardiologist annotations.
-- Run on the full 30-minute recording and on many patients.
-- Score accuracy honestly (beats found, missed, false alarms).
+- Flag irregular gaps using my own detected beats.
+- Run on many more patients.
 - Machine learning classifier, compared against the simple rule-based detector.
 - Simple web page: upload a recording, see the chart with flagged spots.
 
 ## How it works
 
 1. **Load** the raw ECG signal and its sampling rate using `wfdb`.
-2. **Find beats.** The tall spike in each heartbeat is the R-peak. `find_peaks` looks for spikes above a height line of 0.25 and at least 100 samples apart (this stops it from counting one beat twice). These two settings are placeholders that I will tune using the cardiologist marks instead of guessing.
-3. **Measure the gaps.** The time between one R-peak and the next is the **RR interval**. Healthy resting rhythm has fairly even RR intervals. Early, late, or missing beats show up as odd gaps.
-4. **Flag odd gaps.** Compare each gap to the median gap. If it differs by more than a threshold (currently 5%, my own choice), flag it.
-5. **Check against doctors.** The database includes beat-by-beat annotations from cardiologists. I use them as the answer key.
+2. **Find beats with two lines.** One search looks for upward spikes above 0.25. A second looks at the flipped signal for downward spikes below -1.5. Each search keeps spikes at least 100 samples apart.
+3. **Merge.** If two detections are less than 120 samples apart, keep only the one farther from the signal's median.
+4. **Measure the gaps.** The time between one beat and the next is the **RR interval**. Healthy resting rhythm has fairly even RR intervals. Early, late, or missing beats show up as odd gaps.
+5. **Flag odd gaps.** Compare each gap to the median gap. If it differs by more than a threshold (currently 5%, my own choice), flag it.
+6. **Check against doctors.** The database includes beat-by-beat annotations from cardiologists. I use them as the answer key.
 
 Why start rule-based before machine learning? A simple rule is easy to explain, easy to debug, and gives a baseline. If a machine learning model cannot beat it, the model is not worth using.
 
@@ -90,7 +91,7 @@ Other PhysioNet databases I may use later:
 | MIT-BIH Supraventricular Arrhythmia Database | 78 more half-hour recordings, more patients for testing |
 | MIT-BIH Normal Sinus Rhythm Database | Recordings without significant arrhythmias, for checking false alarms |
 
-The data files are **not** stored in this repository. Download them with `wfdb` (see [Setup](#setup)).
+The data files are **not** stored in this repository. The current scripts read them straight from PhysioNet with `wfdb`.
 
 ## Setup
 
@@ -98,8 +99,8 @@ Requirements: Python 3.9 or newer (check the current `wfdb` release notes for it
 
 ```bash
 # 1. Clone
-git clone https://github.com/<your-username>/pulsechecker.git
-cd pulsechecker
+git clone https://github.com/RushiPandya2011/pulse-checker.git
+cd pulse-checker
 
 # 2. (Recommended) virtual environment
 python -m venv .venv
@@ -111,75 +112,61 @@ pip install wfdb numpy scipy matplotlib
 pip install pandas scikit-learn
 ```
 
-Download record 100 and its annotations:
+Optional, to download the data locally:
 
 ```python
 import wfdb
 wfdb.dl_database('mitdb', dl_dir='data/mitdb')   # whole database, about 100 MB
-# or just one record:
-# wfdb.dl_files('mitdb', 'data/mitdb', ['100.dat', '100.hea', '100.atr'])
 ```
 
 ## Usage
 
 ```bash
-python heartcheck_load_data.py
+python heartcheck_score.py
 ```
 
-A minimal example of the current pipeline:
+To test a different patient, change the record name in both `rdrecord` and `rdann`. `END = None` runs the full recording.
+
+The core of the beat finder:
 
 ```python
-import numpy as np
-import wfdb
-from scipy.signal import find_peaks
+up, _ = find_peaks(signal, height=0.25, distance=100)    # line above
+down, _ = find_peaks(-signal, height=1.5, distance=100)  # line below, at -1.5
 
-record = wfdb.rdrecord('data/mitdb/100', sampto=2880)   # first 8 s at 360 Hz
-signal = record.p_signal[:, 0]
-fs = record.fs
-
-peaks, _ = find_peaks(signal, height=0.25, distance=100)
-rr = np.diff(peaks) / fs                                   # gaps in seconds
-median_rr = np.median(rr)
-flagged = np.where(np.abs(rr - median_rr) > 0.05 * median_rr)[0]
-
-heart_rate = len(peaks) / (len(signal) / fs) * 60
-print(f"Beats: {len(peaks)}  Heart rate: {heart_rate:.0f} bpm  Flagged gaps: {flagged}")
+base = np.median(signal)
+peaks = []
+for p in sorted(list(up) + list(down)):
+    if peaks and p - peaks[-1] < 120:
+        if abs(signal[p] - base) > abs(signal[peaks[-1]] - base):
+            peaks[-1] = p
+    else:
+        peaks.append(p)
+peaks = np.array(peaks)
 ```
 
-Cardiologist annotations for comparison:
-
-```python
-ann = wfdb.rdann('data/mitdb/100', 'atr', sampto=2880)
-print(ann.sample, ann.symbol)
-```
-
-(Update these snippets to match my actual scripts as they change.)
+Note: my version of `wfdb` prints deprecation warnings for `rdrecord`, `rdann`, and `pn_dir`. The scripts still run; I plan to update these calls.
 
 ## Project structure
 
 ```
-pulsechecker/
+pulse-checker/
 ├── README.md
-├── LICENSE                      # to add (see License section)
-├── requirements.txt
-├── heartcheck_load_data.py      # load and plot a record
-├── heartcheck_*.py              # other scripts, same prefix
-├── data/                        # downloaded data, NOT committed
-├── results/                     # tables and figures
-├── notebooks/                   # experiments
-├── heartcheck_tracker.xlsx      # progress tracker
-└── docs/                        # notes, screenshots
+├── heartcheck_first_plot.py     # load and plot a record
+├── heartcheck_find_beats.py     # first, simple beat finder
+├── heartcheck_annotations.py    # print cardiologist marks
+├── heartcheck_gaps.py           # flag odd gaps
+└── heartcheck_score.py          # two-line beat finder + scoring
 ```
 
-Add `data/` to `.gitignore`.
+Still to add: `LICENSE`, `requirements.txt`.
 
 ## How I measure accuracy
 
-Beats are scored against the cardiologist annotations, using the standard terms from the MIT-BIH documentation and the AAMI recommended practice for evaluating arrhythmia detectors.
+Beats are scored against the cardiologist annotations, using the standard terms from the MIT-BIH documentation and the AAMI recommended practice for evaluating arrhythmia detectors. A detection counts as a match if it is within **150 ms** (54 samples) of a cardiologist beat, and each detection can be used only once. Non-beat annotations (such as `+`) are ignored.
 
 | Term | Meaning |
 |---|---|
-| **True positive (TP)** | My detector found a beat and the cardiologists marked one there (within a small time window) |
+| **True positive (TP)** | My detector found a beat and the cardiologists marked one there (within the window) |
 | **False negative (FN)** | The cardiologists marked a beat and my detector missed it |
 | **False positive (FP)** | My detector marked a beat that is not in the annotations (a false alarm) |
 | **Sensitivity** | TP / (TP + FN). How many real beats I found |
@@ -195,25 +182,36 @@ Rules for honest reporting:
 
 ## Results
 
-*To be filled in as I finish each phase. Replace the placeholders with real numbers.*
-
-**Beat detection, record 100, first 8 seconds**
+**Beat detection, record 100, first 8 seconds** (single line, 3000 samples)
 
 | My beats | Cardiologist beats | Matched | Missed | False alarms |
 |---|---|---|---|---|
-| (pending) | (pending) | | | |
+| 11 | 11 | 11 | 0 | 0 |
 
-**Beat detection, all records tested**
+**Beat detection, full recordings** (current settings)
 
-| Record | Beats (doctors) | Sensitivity | PPV | Notes |
+| Record | Beats (doctors) | Matched | Missed | False alarms | Sensitivity | PPV | Notes |
+|---|---|---|---|---|---|---|---|
+| 100 | 2273 | 2273 | 0 | 0 | 100% | 100% | Used for tuning |
+| 119 | 1987 | 1987 | 0 | 3 | 100% | 99.8% | Used to tune merge distance |
+
+Both records were used to adjust settings, so these are **not** results on unseen data.
+
+**How the settings changed**
+
+| Version | Record | Matched | Missed | False alarms |
 |---|---|---|---|---|
-| 100 | | | | |
+| Upper line only | 100 | 2272 | 1 | 1 |
+| Two lines, merge 100 | 100 | 2273 | 0 | 0 |
+| Two lines, merge 100 | 119 | 1987 | 0 | 103 |
+| Two lines, merge 120 | 119 | 1987 | 0 | 3 |
+| Two lines, merge 120 | 100 | 2273 | 0 | 0 |
 
 **Irregular-gap flagging (rule-based)**
 
 | Setting | Records | Flags | Agree with annotations | Notes |
 |---|---|---|---|---|
-| 5% from median | | | | |
+| 5% from median | | | | Not yet scored |
 
 **Rule-based vs machine learning**
 
@@ -224,12 +222,11 @@ Rules for honest reporting:
 
 ## Limitations
 
-Be upfront about these (add more as I find them):
-
 - Research recordings from the 1970s, 47 subjects. Not a representative sample of everyone.
-- Rules and settings were tuned on a small number of records at first.
+- Settings were tuned on only two records, and not yet tested on an unseen one.
+- Fixed height lines cannot follow **baseline wander**. On record 119, at least one false alarm came from the baseline drifting down to the lower line.
+- Merging detections closer than 120 samples (a third of a second) could drop real beats that are very close together (faster than about 180 bpm, or very early beats).
 - The 5% gap threshold is my own choice and may flag healthy variation (for example normal breathing-related changes in heart rate) as irregular.
-- Beat detection with a simple height line breaks on noisy or unusual signals.
 - Flagging a gap does not tell you *why* the gap is irregular.
 - Not validated clinically. Not for medical use.
 
@@ -239,23 +236,23 @@ Tracked in `heartcheck_tracker.xlsx`. Weeks are counted from the start date.
 
 | Phase | Feature | Target week | Status |
 |---|---|---|---|
-| 1 Setup | Make the GitHub repo (pulsechecker) | 1 | Done |
+| 1 Setup | Make the GitHub repo (pulse-checker) | 1 | Done |
 | 1 Setup | Install Python tools (wfdb, matplotlib, numpy, scipy) | 1 | Done |
 | 1 Setup | Plot the first real heartbeat (record 100) | 1 | Done |
 | 1 Setup | Find beats with find_peaks (height 0.25, distance 100) | 1 | Done |
 | 1 Setup | Work out heart rate by hand (about 79 bpm) | 1 | Done |
-| 2 Full recordings | Load the cardiologist annotations for record 100 | 1 | Not started |
-| 2 Full recordings | Compare my beat count to the cardiologists (first 8 s) | 1 | Not started |
-| 2 Full recordings | Run the beat finder on the full 30-minute recording | 2 | Not started |
+| 2 Full recordings | Load the cardiologist annotations for record 100 | 1 | Done |
+| 2 Full recordings | Compare my beat count to the cardiologists (first 8 s) | 1 | Done |
+| 2 Full recordings | Run the beat finder on the full 30-minute recording | 2 | Done |
 | 2 Full recordings | Chart heart rate over time | 2 | Not started |
-| 2 Full recordings | Try different height and distance settings, keep the best | 2 | Not started |
+| 2 Full recordings | Try different height and distance settings, keep the best | 2 | In progress |
 | 3 Rule-based detector | Measure the gaps between beats (RR intervals) | 3 | Not started |
 | 3 Rule-based detector | Flag gaps that are way off from normal | 3 | Not started |
 | 3 Rule-based detector | Chart with flagged spots highlighted | 4 | Not started |
-| 3 Rule-based detector | Test on 5+ different patient records | 4 | Not started |
-| 4 Check vs doctors | Score accuracy: beats found, missed, false alarms | 6 | Not started |
-| 4 Check vs doctors | Results table for all records tested | 7 | Not started |
-| 4 Check vs doctors | Fix the biggest failure cases | 8 | Not started |
+| 3 Rule-based detector | Test on 5+ different patient records | 4 | In progress (2 for beat finding) |
+| 4 Check vs doctors | Score accuracy: beats found, missed, false alarms | 6 | In progress |
+| 4 Check vs doctors | Results table for all records tested | 7 | In progress |
+| 4 Check vs doctors | Fix the biggest failure cases | 8 | In progress |
 | 5 Machine learning | Cut each heartbeat into a small window | 9 | Not started |
 | 5 Machine learning | Split into training and test sets | 10 | Not started |
 | 5 Machine learning | Train a simple classifier (normal vs irregular) | 11 | Not started |
@@ -269,6 +266,7 @@ Tracked in `heartcheck_tracker.xlsx`. Weeks are counted from the start date.
 Ideas for later:
 
 - Try a proper QRS detector (Pan-Tompkins) and compare it to `find_peaks`.
+- Remove baseline wander before looking for beats.
 - Heart rate variability measures from RR intervals.
 - Use the noise stress test database to see where detection breaks.
 - Handle both ECG channels.
@@ -278,10 +276,10 @@ Ideas for later:
 
 I used AI tools to help with this project:
 
-- **Claude** (Anthropic) for planning, explaining concepts, and project organization.
+- **Claude** (Anthropic) for planning, explaining concepts, project organization, writing the scoring script, the two-line merge code and the plotting code, suggesting the -1.5 lower line, and drafting this README.
 - **GitHub Copilot** in VS Code for coding help.
 
-I chose the project idea, the rules, and settings such as the 5% gap threshold, and I check that results make sense against the cardiologist annotations. AI-generated code is reviewed and tested before I rely on it. Update this section if my use of AI changes.
+I chose the project idea and settings such as the 5% gap threshold and the 120-sample merge distance, ran the tests, and check results against the cardiologist annotations. AI-generated code is reviewed and tested before I rely on it. Update this section if my use of AI changes.
 
 ## Ethics, privacy, and safety
 
@@ -292,7 +290,7 @@ I chose the project idea, the rules, and settings such as the 5% gap threshold, 
 
 ## Citations and references
 
-If you use or discuss this project, please also credit the data and tools below. These are the citations I used or plan to use. Items marked **(verify)** are ones I wrote from memory and should double-check before publishing.
+If you use or discuss this project, please also credit the data and tools below. These are the citations I used or plan to use. Items marked **(verify)** are ones to double-check before publishing.
 
 ### Data (required attribution)
 
@@ -448,4 +446,4 @@ A running log. One line per work session helps me, and it shows my progress hone
 | Date | What I did | What I learned / what broke |
 |---|---|---|
 | 2026-12-05 | Repo made, tools installed, plotted record 100, found beats, got about 79 bpm, first rule-based flag (5% from median) on the first 8 s | It flagged the premature beat (gaps 7 and 8) |
-| | | |
+| 2026-12-07 | Scored beats against the cardiologists, added a lower line, raised merge distance to 120, tested records 100 and 119 | A downward beat was missed; the lower line then double counted beats on 119; baseline wander still causes a false alarm |
